@@ -659,7 +659,7 @@ fn neighbor_of(
     actor: &mut Actor,
     topic: TopicId,
     peer: EndpointId,
-) -> tokio::sync::broadcast::Receiver<ProtoEvent> {
+) -> tokio::sync::broadcast::Receiver<Event> {
     let handles = TopicHandles::default();
     let events = handles.events.subscribe();
     actor.state.topics.insert(topic, handles);
@@ -671,13 +671,13 @@ fn neighbor_of(
 }
 
 fn down_reason(
-    events: &mut tokio::sync::broadcast::Receiver<ProtoEvent>,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
     peer: EndpointId,
 ) -> Option<NeighborDownReason> {
     while let Ok(event) = events.try_recv() {
-        if matches!(event, ProtoEvent::NeighborDown(p) if p == peer) {
+        if matches!(event, Event::NeighborDown(p) if p == peer) {
             return match events.try_recv() {
-                Ok(ProtoEvent::NeighborDownWithReason(p, reason)) if p == peer => Some(reason),
+                Ok(Event::NeighborDownWithReason(p, reason)) if p == peer => Some(reason),
                 other => panic!("NeighborDown is followed by {other:?}"),
             };
         }
@@ -714,5 +714,67 @@ async fn failed_dial_of_a_neighbor_reports_connection_lost() -> Result {
         down_reason(&mut events, peer),
         Some(NeighborDownReason::ConnectionLost)
     );
+    Ok(())
+}
+
+fn subscribed(actor: &mut Actor, topic: TopicId) -> tokio::sync::broadcast::Receiver<Event> {
+    let handles = TopicHandles::default();
+    let events = handles.events.subscribe();
+    actor.state.topics.insert(topic, handles);
+    events
+}
+
+fn join_failures(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<EndpointId> {
+    let mut peers = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let Event::JoinFailed(peer) = event {
+            peers.push(peer);
+        }
+    }
+    peers
+}
+
+/// Only the topics that queued a message to the peer get the failure.
+#[tokio::test]
+#[traced_test]
+async fn failed_dial_reports_join_failed_to_the_joining_topic() -> Result {
+    let mut actor = t_actor().await?;
+    let peer = SecretKey::generate().public();
+    let joining: TopicId = blake3::hash(b"joining").into();
+    let other: TopicId = blake3::hash(b"other").into();
+    let mut joining_events = subscribed(&mut actor, joining);
+    let mut other_events = subscribed(&mut actor, other);
+    let now = Instant::now();
+    actor.handle_in_event(InEvent::Command(other, ProtoCommand::Join(vec![])), now);
+    actor.handle_in_event(
+        InEvent::Command(joining, ProtoCommand::Join(vec![peer])),
+        now,
+    );
+    actor.on_dial_failed(peer);
+    assert_eq!(join_failures(&mut joining_events), vec![peer]);
+    assert_eq!(join_failures(&mut other_events), Vec::<EndpointId>::new());
+    Ok(())
+}
+
+/// A peer with a writer keeps its queue, so its failed dial is no join failure.
+#[tokio::test]
+#[traced_test]
+async fn failed_dial_of_a_connected_peer_reports_no_join_failed() -> Result {
+    let mut actor = t_actor().await?;
+    let peer = SecretKey::generate().public();
+    let topic: TopicId = blake3::hash(b"connected").into();
+    let mut events = subscribed(&mut actor, topic);
+    actor.handle_in_event(
+        InEvent::Command(topic, ProtoCommand::Join(vec![peer])),
+        Instant::now(),
+    );
+    let state = actor
+        .state
+        .peers
+        .get_mut(&peer)
+        .expect("the join queued a message");
+    assert!(state.handle_connection(Side::Client, 1).is_some());
+    actor.on_dial_failed(peer);
+    assert_eq!(join_failures(&mut events), Vec::<EndpointId>::new());
     Ok(())
 }

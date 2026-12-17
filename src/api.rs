@@ -110,6 +110,9 @@ impl GossipSender {
     /// join to all its neighbors. A join without an answer goes out once more
     /// after 10 seconds.
     ///
+    /// `Ok` means that the join is queued, not that the peers joined. A join that
+    /// succeeds gives [`Event::NeighborUp`], a failed dial gives [`Event::JoinFailed`].
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Closed`] if the gossip actor stopped.
@@ -297,6 +300,13 @@ pub enum Event {
     ///
     /// Comes directly after each [`Event::NeighborDown`] for the same peer.
     NeighborDownWithReason(EndpointId, proto::NeighborDownReason),
+    /// A dial to a peer that has no connection failed.
+    ///
+    /// Goes to the subscribers of each topic that queued a message to the peer. A join
+    /// without an answer goes out once more, and gossip itself also dials peers, so one
+    /// [`GossipSender::join_peers`] can give this event more than once, and a peer that the
+    /// application never named can give it too.
+    JoinFailed(EndpointId),
 }
 
 /// The scope through which a message reached us.

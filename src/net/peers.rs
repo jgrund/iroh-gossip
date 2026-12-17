@@ -63,6 +63,8 @@ pub(super) struct PeerState {
     /// wanting the peer, the actor removes it, and tells the writer to close
     /// its stream.
     open_topic_streams: HashSet<TopicId>,
+    /// The topics that queued a message since the queue was last discarded.
+    queued_topics: HashSet<TopicId>,
 }
 
 impl PeerState {
@@ -82,6 +84,7 @@ impl PeerState {
             forget_at: None,
             handles_close: watch::channel(false).0,
             open_topic_streams: HashSet::new(),
+            queued_topics: HashSet::new(),
         }
     }
 
@@ -110,12 +113,22 @@ impl PeerState {
     /// would stop the actor, and with it every topic, for as long as this one
     /// peer does not read. On [`Pushed::Overflow`], the caller aborts the peer.
     pub(super) fn push(&mut self, message: ProtoMessage, len: Option<usize>) -> Pushed {
-        self.open_queue().push(message, len)
+        let topic = message.topic;
+        let pushed = self.open_queue().push(message, len);
+        if matches!(pushed, Pushed::Queued) {
+            self.queued_topics.insert(topic);
+        }
+        pushed
     }
 
     /// Records that `topic` may have an open stream to this peer, and returns whether it is new.
     pub(super) fn add_topic_stream(&mut self, topic: TopicId) -> bool {
         self.open_topic_streams.insert(topic)
+    }
+
+    /// Returns the topics that queued a message since the queue was last discarded.
+    pub(super) fn queued_topics(&self) -> impl Iterator<Item = TopicId> + '_ {
+        self.queued_topics.iter().copied()
     }
 
     /// Records the initial topics of a new writer, for which it opens streams.
@@ -154,6 +167,7 @@ impl PeerState {
         self.queue = SendQueue::new(self.queue.size());
         self.queue.close();
         self.open_topic_streams.clear();
+        self.queued_topics.clear();
         self.writer = None;
         self.retain_if_idle(now);
     }

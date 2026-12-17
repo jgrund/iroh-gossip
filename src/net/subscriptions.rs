@@ -16,7 +16,7 @@ use n0_future::{
 use rand::rngs::StdRng;
 use tokio::sync::{broadcast, mpsc};
 
-use super::{peers::PeerState, ProtoEvent};
+use super::peers::PeerState;
 use crate::{
     api::{Command, Event},
     proto::{self, TopicId},
@@ -36,7 +36,7 @@ pub(super) const BROADCAST_WAIT_LIMIT: Duration = Duration::from_millis(100);
 /// The senders and subscribers of a topic.
 #[derive(Debug)]
 pub(super) struct TopicHandles {
-    pub(super) events: broadcast::Sender<ProtoEvent>,
+    pub(super) events: broadcast::Sender<Event>,
     /// Counts subscription command receivers, including those waiting to publish.
     ///
     /// A receiver remains counted until the actor processes its end.
@@ -83,7 +83,7 @@ impl TopicHandles {
 pub(super) async fn topic_subscriber_loop(
     sender: mpsc::Sender<Event>,
     neighbors: Vec<EndpointId>,
-    mut topic_events: broadcast::Receiver<ProtoEvent>,
+    mut topic_events: broadcast::Receiver<Event>,
 ) {
     for neighbor in neighbors {
         tokio::select! {
@@ -102,7 +102,7 @@ pub(super) async fn topic_subscriber_loop(
                let event = match msg {
                    Err(broadcast::error::RecvError::Closed) => break,
                    Err(broadcast::error::RecvError::Lagged(_)) => Event::Lagged,
-                   Ok(event) => event.into(),
+                   Ok(event) => event,
                };
                if sender.send(event).await.is_err() {
                    break;

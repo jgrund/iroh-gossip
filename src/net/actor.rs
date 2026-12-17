@@ -28,7 +28,7 @@ use super::{
     InEvent, Join, ProtoCommand, ProtoEvent, ProtoMessage, QueueOptions, Timer, ToActor, ALPN,
 };
 use crate::{
-    api::Command,
+    api::{Command, Event},
     metrics::Metrics,
     proto::{self, state::MessageKind, util::TimerMap, PeerData, Scope, TopicId, IO},
 };
@@ -400,15 +400,18 @@ impl Actor {
     }
 
     fn on_dial_failed(&mut self, peer_id: EndpointId) {
-        // A connection writes the queue, so the failed dial loses nothing.
-        if !self
-            .state
-            .peers
-            .get(&peer_id)
-            .is_some_and(|peer| peer.writer.is_some())
-        {
-            self.handle_in_event(InEvent::PeerDisconnected(peer_id), Instant::now());
+        let topics: Vec<TopicId> = match self.state.peers.get(&peer_id) {
+            // A connection writes the queue, so the failed dial loses nothing.
+            Some(peer) if peer.writer.is_some() => return,
+            Some(peer) => peer.queued_topics().collect(),
+            None => Vec::new(),
+        };
+        for topic in topics {
+            if let Some(handles) = self.state.topics.get(&topic) {
+                handles.events.send(Event::JoinFailed(peer_id)).ok();
+            }
         }
+        self.handle_in_event(InEvent::PeerDisconnected(peer_id), Instant::now());
     }
 
     /// Removes the peers whose retention ended.
@@ -671,7 +674,7 @@ impl IO<PublicKey> for ActorIO<'_> {
             warn!(?topic_id, "gossip state emitted event for unknown topic");
             return;
         };
-        handles.events.send(event).ok();
+        handles.events.send(event.into()).ok();
         if handles.is_empty() {
             self.state.quit_queue.push_back(topic_id);
         }

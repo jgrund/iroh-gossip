@@ -822,3 +822,24 @@ async fn topic_stays_alive_after_sender_drop() -> n0_error::Result<()> {
     router2.shutdown().await.std_context("shutdown router2")?;
     Ok(())
 }
+
+/// A failed dial for a queued join reaches the subscribers of the topic.
+#[tokio::test]
+#[traced_test]
+async fn join_peers_dial_failure_emits_join_failed() -> Result {
+    let topic_id = TopicId::from([7u8; 32]);
+    let target = SecretKey::from_bytes(&[42u8; 32]).public();
+    let ep = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await?;
+    let gossip = Gossip::builder().spawn(ep.clone());
+    let (sender, mut receiver) = gossip.subscribe(topic_id, vec![]).await?.split();
+    sender.join_peers(vec![target]).await?;
+    let event = timeout(Duration::from_secs(30), receiver.next())
+        .await
+        .std_context("wait for join failure")?;
+    assert!(matches!(event, Some(Ok(Event::JoinFailed(p))) if p == target));
+    ep.close().await;
+    Ok(())
+}
