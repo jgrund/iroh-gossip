@@ -654,3 +654,65 @@ async fn dial_for_a_peer_without_state_closes() -> Result {
         .std_context("the peer did not see the close")?;
     Ok(())
 }
+
+fn neighbor_of(
+    actor: &mut Actor,
+    topic: TopicId,
+    peer: EndpointId,
+) -> tokio::sync::broadcast::Receiver<ProtoEvent> {
+    let handles = TopicHandles::default();
+    let events = handles.events.subscribe();
+    actor.state.topics.insert(topic, handles);
+    let now = Instant::now();
+    actor.handle_in_event(InEvent::Command(topic, ProtoCommand::Join(vec![])), now);
+    actor.handle_in_event(InEvent::RecvMessage(peer, join_message(topic, 0)), now);
+    assert!(actor.proto.neighbors(&topic).any(|p| *p == peer));
+    events
+}
+
+fn down_reason(
+    events: &mut tokio::sync::broadcast::Receiver<ProtoEvent>,
+    peer: EndpointId,
+) -> Option<NeighborDownReason> {
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, ProtoEvent::NeighborDown(p) if p == peer) {
+            return match events.try_recv() {
+                Ok(ProtoEvent::NeighborDownWithReason(p, reason)) if p == peer => Some(reason),
+                other => panic!("NeighborDown is followed by {other:?}"),
+            };
+        }
+    }
+    None
+}
+
+#[tokio::test]
+#[traced_test]
+async fn control_overflow_of_a_neighbor_reports_connection_lost() -> Result {
+    let mut actor = t_actor().await?;
+    actor.state.send_queue_size = queue::MIN_QUEUE_SIZE;
+    let peer = SecretKey::generate().public();
+    let topic: TopicId = blake3::hash(b"overflow of a neighbor").into();
+    let mut events = neighbor_of(&mut actor, topic, peer);
+    join_until_full(&mut actor, peer);
+    assert_eq!(actor.state.metrics.peers_send_queue_full.get(), 1);
+    assert_eq!(
+        down_reason(&mut events, peer),
+        Some(NeighborDownReason::ConnectionLost)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[traced_test]
+async fn failed_dial_of_a_neighbor_reports_connection_lost() -> Result {
+    let mut actor = t_actor().await?;
+    let peer = SecretKey::generate().public();
+    let topic: TopicId = blake3::hash(b"failed dial of a neighbor").into();
+    let mut events = neighbor_of(&mut actor, topic, peer);
+    actor.on_dial_failed(peer);
+    assert_eq!(
+        down_reason(&mut events, peer),
+        Some(NeighborDownReason::ConnectionLost)
+    );
+    Ok(())
+}

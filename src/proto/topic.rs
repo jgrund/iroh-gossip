@@ -158,6 +158,21 @@ pub enum Event<PI> {
     NeighborDown(PI),
     /// A gossip message was received for this topic
     Received(GossipEvent<PI>),
+    /// Why we dropped a direct neighbor.
+    ///
+    /// Comes directly after each [`Event::NeighborDown`] for the same peer.
+    NeighborDownWithReason(PI, NeighborDownReason),
+}
+
+/// Why a peer left the active view of a topic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum NeighborDownReason {
+    /// We dropped the peer to make room for a new neighbor.
+    Evicted,
+    /// The peer sent a disconnect: it left the topic, dropped us, or does not know the topic.
+    PeerDisconnected,
+    /// The dial or the connection to the peer failed, or we closed a connection that stalled.
+    ConnectionLost,
 }
 
 /// A timer to be registered for a particular topic.

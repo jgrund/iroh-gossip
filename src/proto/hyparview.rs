@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use super::{
-    topic::{Event, IO},
+    topic::{Event, NeighborDownReason, IO},
     util::IndexSet,
     PeerData, PeerIdentity, PeerInfo,
 };
@@ -1091,6 +1091,7 @@ where
     ) -> Option<PI> {
         if let Some(peer) = self.active_view.remove_index(peer_index) {
             io.emit(Event::NeighborDown(peer));
+            io.emit(Event::NeighborDownWithReason(peer, reason.into()));
 
             // Send a disconnect message. After the other reasons, the peer knows already.
             if matches!(reason, RemovalReason::Random) {
@@ -1259,7 +1260,7 @@ enum RefillLimit {
     Recovery,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum RemovalReason {
     /// A peer is removed because the connection was closed ungracefully.
     ConnectionClosed,
@@ -1267,6 +1268,16 @@ enum RemovalReason {
     DisconnectReceived { is_alive: bool },
     /// A peer is removed after random selection to make room for a newly joined peer.
     Random,
+}
+
+impl From<RemovalReason> for NeighborDownReason {
+    fn from(reason: RemovalReason) -> Self {
+        match reason {
+            RemovalReason::Random => Self::Evicted,
+            RemovalReason::DisconnectReceived { .. } => Self::PeerDisconnected,
+            RemovalReason::ConnectionClosed => Self::ConnectionLost,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2754,5 +2765,133 @@ mod tests {
             delays[6] != delays[7],
             "the delays should vary, got {delays:?}"
         );
+    }
+
+    fn neighbor_downs(io: &Io) -> Vec<(u32, NeighborDownReason)> {
+        let mut events = io.iter().filter_map(|out| match out {
+            TopicOut::EmitEvent(event) => Some(event),
+            _ => None,
+        });
+        let mut downs = Vec::new();
+        while let Some(event) = events.next() {
+            match event {
+                Event::NeighborDown(peer) => match events.next() {
+                    Some(Event::NeighborDownWithReason(p, reason)) if p == peer => {
+                        downs.push((*peer, *reason))
+                    }
+                    other => panic!("NeighborDown({peer}) is followed by {other:?}"),
+                },
+                Event::NeighborDownWithReason(..) => panic!("{event:?} without its NeighborDown"),
+                _ => {}
+            }
+        }
+        downs
+    }
+
+    fn full_state() -> State<u32, StdRng> {
+        let mut state = new_state();
+        for peer in 1..=state.config.active_view_capacity as u32 {
+            state.active_view.insert(peer);
+        }
+        state
+    }
+
+    #[test]
+    fn closed_connection_reports_connection_lost() {
+        let mut state = new_state();
+        let io = &mut Io::new();
+        state.active_view.insert(1);
+        state.handle(InEvent::PeerDisconnected(1), io);
+        assert_eq!(
+            neighbor_downs(io),
+            vec![(1, NeighborDownReason::ConnectionLost)]
+        );
+    }
+
+    #[test]
+    fn disconnect_reports_peer_disconnected() {
+        for alive in [true, false] {
+            let mut state = new_state();
+            let io = &mut Io::new();
+            state.active_view.insert(1);
+            let disconnect = Message::Disconnect(Disconnect {
+                alive,
+                _respond: false,
+            });
+            state.handle(InEvent::RecvMessage(1, disconnect), io);
+            assert_eq!(
+                neighbor_downs(io),
+                vec![(1, NeighborDownReason::PeerDisconnected)],
+                "alive: {alive}"
+            );
+        }
+    }
+
+    #[test]
+    fn join_into_a_full_view_reports_evicted() {
+        let mut state = full_state();
+        let io = &mut Io::new();
+        state.handle(InEvent::RecvMessage(99, Message::Join(None)), io);
+        let downs = neighbor_downs(io);
+        assert!(
+            matches!(downs[..], [(peer, NeighborDownReason::Evicted)] if peer != 99),
+            "{downs:?}"
+        );
+    }
+
+    #[test]
+    fn high_priority_neighbor_into_a_full_view_reports_evicted() {
+        let mut state = full_state();
+        let io = &mut Io::new();
+        let neighbor = Message::Neighbor(Neighbor {
+            priority: Priority::High,
+            data: None,
+        });
+        state.handle(InEvent::RecvMessage(99, neighbor), io);
+        let downs = neighbor_downs(io);
+        assert!(
+            matches!(downs[..], [(peer, NeighborDownReason::Evicted)] if peer != 99),
+            "{downs:?}"
+        );
+    }
+
+    #[test]
+    fn quit_reports_no_neighbor_down() {
+        let mut state = new_state();
+        let io = &mut Io::new();
+        state.active_view.insert(1);
+        state.handle(InEvent::Quit, io);
+        assert!(
+            !io.iter().any(|out| matches!(
+                out,
+                TopicOut::EmitEvent(Event::NeighborDown(_) | Event::NeighborDownWithReason(..))
+            )),
+            "{io:?}"
+        );
+    }
+
+    #[test]
+    fn maintenance_refill_and_timeouts_report_no_neighbor_down() {
+        let mut state = new_state();
+        let io = &mut Io::new();
+        state.active_view.insert(1);
+        state.passive_view.insert(2);
+        state.passive_view.insert(3);
+        state.handle(InEvent::TimerExpired(Timer::DoMaintenance), io);
+        state.handle(InEvent::TimerExpired(Timer::DoShuffle), io);
+        let requests: Vec<_> = state
+            .pending_neighbor_requests
+            .clone()
+            .into_iter()
+            .collect();
+        for (peer, id) in requests {
+            state.handle(
+                InEvent::TimerExpired(Timer::PendingNeighborRequest(peer, id)),
+                io,
+            );
+        }
+        state.handle(InEvent::PeerDisconnected(3), io);
+        assert_eq!(neighbor_downs(io), vec![]);
+        assert!(state.active_view.contains(&1));
     }
 }

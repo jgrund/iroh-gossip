@@ -49,6 +49,7 @@ async fn message_before_a_close_is_handled_first() -> Result {
     );
     let up = events.try_recv().std_context("no event")?;
     let down = events.try_recv().std_context("no second event")?;
+    let reason = events.try_recv().std_context("no third event")?;
     assert!(
         matches!(up, ProtoEvent::NeighborUp(p) if p == peer),
         "{up:?}"
@@ -56,6 +57,10 @@ async fn message_before_a_close_is_handled_first() -> Result {
     assert!(
         matches!(down, ProtoEvent::NeighborDown(p) if p == peer),
         "{down:?}"
+    );
+    assert!(
+        matches!(reason, ProtoEvent::NeighborDownWithReason(p, NeighborDownReason::ConnectionLost) if p == peer),
+        "{reason:?}"
     );
     Ok(())
 }

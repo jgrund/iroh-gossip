@@ -34,7 +34,7 @@ use crate::{
         },
         wire, *,
     },
-    proto::{hyparview, plumtree, PeerData, Scope, TopicId},
+    proto::{hyparview, plumtree, NeighborDownReason, PeerData, Scope, TopicId},
     Error,
 };
 

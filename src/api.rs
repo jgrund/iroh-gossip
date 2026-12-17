@@ -293,6 +293,10 @@ pub enum Event {
     /// [`Event::NeighborDown`]. The subscription stays open. See
     /// [`JoinOptions::subscription_capacity`] to set the capacity of the channel.
     Lagged,
+    /// Why we dropped a direct neighbor.
+    ///
+    /// Comes directly after each [`Event::NeighborDown`] for the same peer.
+    NeighborDownWithReason(EndpointId, proto::NeighborDownReason),
 }
 
 /// The scope through which a message reached us.
@@ -331,6 +335,9 @@ impl From<crate::proto::Event<EndpointId>> for Event {
                 scope: message.scope.into(),
                 delivered_from: message.delivered_from,
             }),
+            crate::proto::Event::NeighborDownWithReason(endpoint_id, reason) => {
+                Self::NeighborDownWithReason(endpoint_id, reason)
+            }
         }
     }
 }
@@ -417,7 +424,22 @@ impl JoinOptions {
 
 #[cfg(test)]
 mod tests {
-    use crate::GossipTopic;
+    use crate::{Event, GossipTopic, NeighborDownReason};
+
+    #[test]
+    fn neighbor_down_reason_reaches_api_event() {
+        let id = iroh_base::SecretKey::from_bytes(&[1u8; 32]).public();
+        for reason in [
+            NeighborDownReason::Evicted,
+            NeighborDownReason::PeerDisconnected,
+            NeighborDownReason::ConnectionLost,
+        ] {
+            assert_eq!(
+                Event::from(crate::proto::Event::NeighborDownWithReason(id, reason)),
+                Event::NeighborDownWithReason(id, reason)
+            );
+        }
+    }
 
     #[test]
     fn ensure_gossip_topic_is_sync() {

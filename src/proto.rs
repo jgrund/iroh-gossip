@@ -65,7 +65,7 @@ pub use self::{
     peer::{PeerData, PeerIdentity},
     plumtree::{Config as BroadcastConfig, DeliveryScope, Scope},
     state::{InEvent, Message, State, Timer, TopicId, IO},
-    topic::{Command, Config, Event},
+    topic::{Command, Config, Event, NeighborDownReason},
     util::ParseIdError,
 };
 #[cfg(feature = "experimental-proto-internals")]
@@ -117,7 +117,7 @@ mod test {
     use n0_tracing_test::traced_test;
     use rand::{rngs::ChaCha12Rng, SeedableRng};
 
-    use super::{Command, Config, Event};
+    use super::{Command, Config, Event, NeighborDownReason};
     use crate::proto::{
         sim::{LatencyConfig, Network, NetworkConfig},
         Scope, TopicId,
@@ -177,13 +177,33 @@ mod test {
             (3, t, Event::NeighborUp(0)),
             (0, t, Event::NeighborUp(3)),
             (0, t, Event::NeighborDown(1)),
+            (
+                0,
+                t,
+                Event::NeighborDownWithReason(1, NeighborDownReason::Evicted),
+            ),
             (1, t, Event::NeighborDown(0)),
+            (
+                1,
+                t,
+                Event::NeighborDownWithReason(0, NeighborDownReason::PeerDisconnected),
+            ),
         ]);
         let expected2 = sort(vec![
             (3, t, Event::NeighborUp(0)),
             (0, t, Event::NeighborUp(3)),
             (0, t, Event::NeighborDown(2)),
+            (
+                0,
+                t,
+                Event::NeighborDownWithReason(2, NeighborDownReason::Evicted),
+            ),
             (2, t, Event::NeighborDown(0)),
+            (
+                2,
+                t,
+                Event::NeighborDownWithReason(0, NeighborDownReason::PeerDisconnected),
+            ),
         ]);
         assert!((actual == expected1) || (actual == expected2));
 
